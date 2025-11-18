@@ -76,6 +76,35 @@ public class OrderService {
                 .collect(Collectors.toList());
     }
 
+    public List<OrderResponse> getOrdersByUserIdAndStatus(Long userId, Order.OrderStatus status) {
+        log.debug("Fetching orders for user {} with status {}", userId, status);
+        return orderRepository.findByUserIdAndStatus(userId, status).stream()
+                .map(OrderResponse::from)
+                .collect(Collectors.toList());
+    }
+
+    @Transactional
+    public OrderResponse updateOrder(String orderId, Long userId, BigDecimal totalAmount, Order.OrderStatus status) {
+        log.info("Updating order with ID: {}", orderId);
+
+        Order order = findOrderByIdOrThrow(orderId);
+
+        if (userId != null) {
+            order.setUserId(userId);
+        }
+        if (totalAmount != null) {
+            order.setTotalAmount(totalAmount);
+        }
+        if (status != null) {
+            order.setStatus(status);
+        }
+
+        Order updatedOrder = orderRepository.save(order);
+        log.info("Order updated: {}", orderId);
+
+        return OrderResponse.from(updatedOrder);
+    }
+
     @Transactional
     public OrderResponse updateOrderStatus(String orderId, Order.OrderStatus status) {
         log.info("Updating order {} status to: {}", orderId, status);
@@ -87,6 +116,16 @@ public class OrderService {
         log.info("Order status updated: {}", orderId);
 
         return OrderResponse.from(updatedOrder);
+    }
+
+    @Transactional
+    public void deleteOrder(String orderId) {
+        log.info("Deleting order with ID: {}", orderId);
+
+        Order order = findOrderByIdOrThrow(orderId);
+        orderRepository.delete(order);
+
+        log.info("Order deleted: {}", orderId);
     }
 
     @Transactional

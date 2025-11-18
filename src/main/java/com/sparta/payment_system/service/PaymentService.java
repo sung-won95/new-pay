@@ -78,22 +78,69 @@ public class PaymentService {
     }
 
     @Transactional
-    public Mono<PaymentResponse> cancelPayment(String impUid) {
-        log.info("Cancelling payment: {}", impUid);
+    public Mono<Boolean> verifyPayment(String paymentId) {
+        log.info("Verifying payment with ID: {}", paymentId);
 
-        Payment payment = paymentRepository.findByImpUid(impUid)
-                .orElseThrow(() -> new ResourceNotFoundException(ErrorCode.PAYMENT_NOT_FOUND, impUid));
+        return portOneClient.getAccessToken()
+                .flatMap(accessToken -> portOneClient.getPaymentDetails(paymentId, accessToken))
+                .map(paymentDetails -> {
+                    try {
+                        validatePaymentStatus(paymentDetails);
 
-        validatePaymentCancellable(payment);
+                        // Payment 엔티티 업데이트
+                        Payment payment = paymentRepository.findByImpUid(paymentId)
+                                .orElseGet(() -> {
+                                    Payment newPayment = new Payment();
+                                    newPayment.setImpUid(paymentId);
+                                    return newPayment;
+                                });
+
+                        payment.setStatus(Payment.PaymentStatus.PAID);
+                        payment.setPaidAt(LocalDateTime.now());
+                        payment.setAmount(extractAmount(paymentDetails));
+                        payment.setPaymentMethod(extractPaymentMethod(paymentDetails));
+
+                        paymentRepository.save(payment);
+
+                        log.info("Payment verified successfully: {}", paymentId);
+                        return true;
+                    } catch (Exception e) {
+                        log.error("Payment verification failed: {}", e.getMessage());
+                        return false;
+                    }
+                })
+                .onErrorReturn(false);
+    }
+
+    @Transactional
+    public Mono<Boolean> cancelPayment(String impUid, String reason) {
+        log.info("Cancelling payment: {} with reason: {}", impUid, reason);
 
         return portOneClient.getAccessToken()
                 .flatMap(accessToken -> portOneClient.cancelPayment(impUid, accessToken))
                 .map(cancelResult -> {
-                    updatePaymentStatusToFailed(payment);
-                    log.info("Payment cancelled: {}", impUid);
-                    return PaymentResponse.from(payment);
+                    try {
+                        Payment payment = paymentRepository.findByImpUid(impUid)
+                                .orElseThrow(() -> new ResourceNotFoundException(ErrorCode.PAYMENT_NOT_FOUND, impUid));
+
+                        payment.setStatus(Payment.PaymentStatus.FAILED);
+                        paymentRepository.save(payment);
+
+                        log.info("Payment cancelled successfully: {}", impUid);
+                        return true;
+                    } catch (Exception e) {
+                        log.error("Payment cancellation failed: {}", e.getMessage());
+                        return false;
+                    }
                 })
-                .doOnError(error -> log.error("Payment cancellation failed for impUid: {}", impUid, error));
+                .onErrorReturn(false);
+    }
+
+    public List<PaymentResponse> getPaidPaymentsByUserOrders(List<String> orderIds) {
+        log.debug("Fetching PAID payments for orders: {}", orderIds);
+        return paymentRepository.findByOrderIdInAndStatus(orderIds, Payment.PaymentStatus.PAID).stream()
+                .map(PaymentResponse::from)
+                .collect(Collectors.toList());
     }
 
     private Mono<Map<String, Object>> verifyPaymentWithPortOne(PaymentVerifyRequest request, String accessToken) {
